@@ -12,5 +12,17 @@
 .pitch.drawing-active .token{pointer-events:none}
 .pitch .token.drawing-selected{outline:3px solid #ffcf78;outline-offset:2px}
 .tactic-ball{position:absolute;z-index:4;transform:translate(35%,35%);font-size:clamp(18px,4vw,25px);line-height:1;pointer-events:none;filter:drop-shadow(0 1px 2px #163629)}
+.pitch .token{width:30px;height:30px;font-size:11px;z-index:2;border-width:1.5px}
+.pitch .token span{font-size:8px;top:98%}
+.pitch .opponent-token{position:absolute;transform:translate(-50%,-50%);width:26px;height:26px;display:grid;place-items:center;border:1.5px solid #ffe6dc;border-radius:50%;background:#c64b3e;color:white;font-size:10px;font-weight:800;z-index:1;pointer-events:none;box-shadow:0 1px 3px #103c2a75}
+.pitch.opponent-editing .opponent-token{pointer-events:auto;touch-action:none;cursor:grab;z-index:3}
+.pitch .routes-layer{z-index:3}
+.opponent-controls{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:#fff8f4;display:grid;gap:8px}
+.opponent-controls .field,.opponent-controls p{margin:0}
+.opponent-toggle{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700}
+.opponent-toggle input{width:auto;accent-color:var(--green)}
+.legend-home,.legend-away{display:inline-block;width:10px;height:10px;border-radius:50%;background:#a5dd66}
+.legend-away{background:#c64b3e}
+@media(max-width:720px){.pitch .token{width:24px;height:24px;font-size:10px}.pitch .opponent-token{width:22px;height:22px;font-size:9px}.pitch .token span{font-size:7px}}
 .apk-download{background:#b9ef76;color:#102b25;text-decoration:none;border-radius:10px;padding:9px 12px;font-weight:700;font-size:12px;white-space:nowrap}
 @media(max-width:520px){.topbar .local-badge{display:none}.topbar{gap:8px}.brand{gap:8px}}

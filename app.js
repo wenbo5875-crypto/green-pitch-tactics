@@ -138,13 +138,16 @@ function boardPage(){
   return heading('TACTICS BOARD','战术板','选择阵型，拖动球员调整站位，保存你的战术方案。',
     '<button class="primary" data-action="save">保存战术</button>')+
     '<div class="layout"><section class="card"><div class="cardhead"><h2>球场站位</h2><span class="pill">进攻方向 ↑</span></div>'+
-    '<div class="field"><label for="formation">阵型</label><select id="formation">'+Object.keys(formations).map(f=>'<option '+(f===b.formation?'selected':'')+'>'+f+'</option>').join('')+'</select></div>'+
-    drawingControls()+'<div class="pitch" id="pitch">'+pitchLines()+tokens+drawingOverlay()+'</div><p class="pitch-note">移动与补位路线可拖动绘制，也可点击球场添加目标点。</p>'+drawingList()+
+    '<div class="field"><label for="formation">我方阵型</label><select id="formation">'+Object.keys(formations).map(f=>'<option '+(f===b.formation?'selected':'')+'>'+f+'</option>').join('')+'</select></div>'+
+    opponentControls()+drawingControls()+'<div class="pitch" id="pitch">'+pitchLines()+opponentTokens()+tokens+drawingOverlay()+'</div><p class="pitch-note">选择球员后拖出直线箭头，继续拖向下一点形成穿插路线，最后点击完成标注。</p>'+drawingList()+
     '<div class="row"><button class="ghost" data-action="auto-lineup">自动排兵</button><button class="ghost" data-action="reset-positions">重置站位</button></div></section>'+
     '<div class="stack"><section class="card"><div class="cardhead"><h2>战术指令</h2><span class="pill">可调整</span></div>'+
     '<div class="field"><label for="style">战术风格</label><select id="style">'+Object.entries(styles).map(([k,v])=>'<option value="'+k+'" '+(b.style===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
     controls.map(([k,label,low,high])=>'<div class="field"><div class="range-label"><label for="r-'+k+'">'+label+'</label><b id="v-'+k+'">'+b[k]+'</b></div><input id="r-'+k+'" data-range="'+k+'" type="range" min="0" max="100" value="'+b[k]+'"><div class="row subtle" style="justify-content:space-between"><span>'+low+'</span><span>'+high+'</span></div></div>').join('')+
-    '</section><section class="card"><div class="cardhead"><h2>即时观察</h2></div><div id="quick-insights">'+insights().slice(0,3).map(x=>'<p class="muted">• '+esc(x)+'</p>').join('')+'</div><button class="ghost" data-page="analysis">查看完整分析</button></section></div></div>';
+    '</section><section class="card"><div class="cardhead"><h2>针对对手</h2><span class="pill">'+opponentSettings().formation+'</span></div>'+
+    opponentAdvice().map(x=>'<p class="notice" style="margin-bottom:9px">'+esc(x)+'</p>').join('')+
+    '<button class="primary" data-page="analysis">查看针对性排兵</button></section>'+
+    '<section class="card"><div class="cardhead"><h2>即时观察</h2></div><div id="quick-insights">'+insights().slice(0,3).map(x=>'<p class="muted">• '+esc(x)+'</p>').join('')+'</div><button class="ghost" data-page="analysis">查看完整分析</button></section></div></div>';
 }
 function insights(){
   const b=data.board, ss=slots(b.formation), ps=b.lineup.map(id=>data.players.find(p=>p.id===id)).filter(Boolean);
@@ -184,14 +187,17 @@ function tacticalFit(f,style){
     counter:{'4-4-2':3,'3-5-2':2,'4-2-3-1':2},pressing:{'4-3-3':3,'3-4-3':3,'4-2-3-1':2},
     compact:{'5-3-2':4,'4-4-2':3,'4-1-4-1':2}
   }[style][f]||0;
-  return {...a,formation:f,score:Math.round(clamp(a.score*.8+quality*.2+structural,0,100)),quality:Math.round(quality)};
+  return {...a,formation:f,score:Math.round(clamp(a.score*.8+quality*.2+structural+opponentAdjustment(f,style),0,100)*10)/10,quality:Math.round(quality)};
 }
 function ranked(){return Object.keys(formations).map(f=>tacticalFit(f,data.board.style)).sort((a,b)=>b.score-a.score);}
 function analysisPage(){
   const ranks=ranked(), best=ranks[0];
   const combinations=Object.keys(styles).flatMap(style=>Object.keys(formations).map(f=>({...tacticalFit(f,style),style}))).sort((a,b)=>b.score-a.score);
   const recommended=combinations[0];
-  return heading('TACTICAL ANALYSIS','战术分析','根据球员能力、位置匹配和所选风格计算参考评分。')+
+  return heading('TACTICAL ANALYSIS','战术分析','结合球员能力、对手阵型和站位计算参考评分。')+
+  '<section class="card" style="margin-bottom:18px"><h2>对手 · '+opponentSettings().formation+'</h2>'+
+  opponentAdvice().map(x=>'<p class="notice" style="margin-bottom:8px">'+esc(x)+'</p>').join('')+
+  '<button class="ghost" data-page="board">调整对手阵型</button></section>'+
   '<section class="card" style="margin-bottom:18px"><div class="cardhead"><h2>综合推荐</h2><span class="pill">参考分 '+recommended.score+'</span></div>'+
   '<h3>'+recommended.formation+' · '+styles[recommended.style]+'</h3><p class="muted">比较全部阵型与风格组合后，此方案的参考分最高。首发位置已匹配 '+recommended.filled+'/11 人。</p>'+
   '<button class="primary" data-combo="'+recommended.formation+'" data-style="'+recommended.style+'">应用推荐方案</button></section>'+
@@ -234,7 +240,7 @@ function savedPage(){
 function render(){
   stopPlayback();
   nav();$('#main').innerHTML=({board:boardPage,players:playerPage,analysis:analysisPage,training:trainingPage,saved:savedPage}[page])();
-  if(page==='board'){bindPitch();bindDrawing();}
+  if(page==='board'){bindPitch();bindDrawing();bindOpponent();}
 }
 function go(p){if(!Object.hasOwn(pages,p))return;drawingDraft=null;page=p;render();window.scrollTo(0,0);}
 function bindPitch(){
@@ -299,7 +305,9 @@ document.addEventListener('click',e=>{
   const el=e.target.closest('button');if(!el)return;
   const d=el.dataset;
   if(d.drawMode && Object.hasOwn(drawingLabels,d.drawMode)){
-    drawingMode=d.drawMode;drawingDraft=null;render();return;
+    drawingMode=d.drawMode;drawingDraft=null;
+    if(drawingMode==='opponent')opponentSettings().visible=true;
+    persist();render();return;
   }
   if(d.removeRoute!==undefined){data.board.routes.splice(Number(d.removeRoute),1);persist();render();return;}
   if(d.page){go(d.page);return;}
@@ -337,6 +345,7 @@ document.addEventListener('click',e=>{
     case 'log-training':trainingModal();break;
     case 'auto-lineup':data.board.lineup=assign(data.board.formation).lineup;persist();render();toast('已自动安排首发');break;
     case 'reset-positions':data.board.positions={};persist();render();toast('站位已重置');break;
+    case 'reset-opponent':opponentSettings().positions={};persist();render();toast('对手站位已重置');break;
     case 'export':exportData();break;
   }
 });
@@ -352,6 +361,14 @@ document.addEventListener('change',async e=>{
   const el=e.target;
   if(el.id==='drawing-slot'){drawingSlot=Number(el.value);cancelDrawing();}
   if(el.id==='formation'){resetLineup(el.value);persist();render();}
+  if(el.id==='opponent-formation'){
+    const opponent=opponentSettings();opponent.formation=el.value;opponent.positions={};persist();render();
+  }
+  if(el.id==='show-opponent'){
+    opponentSettings().visible=el.checked;
+    if(!el.checked && drawingMode==='opponent')drawingMode='move';
+    persist();render();
+  }
   if(el.id==='style'||el.id==='analysis-style')setStyle(el.value);
   if(el.id==='import-file'){
     const file=el.files[0];if(!file)return;

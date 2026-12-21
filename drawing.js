@@ -10,7 +10,8 @@ const drawingLabels = {
   move: '移动路线',
   zone: '跑位区域',
   cover: '补位路线',
-  pass: '出球路线'
+  pass: '出球路线',
+  opponent: '调整对手'
 };
 
 function slotPosition(index) {
@@ -35,10 +36,11 @@ function drawingControls() {
       esc((player ? player.name : '空位') + ' · ' + roles[slot.role]) + '</option>';
   }).join('');
   return '<div class="drawing-tools"><div class="drawing-tabs" role="group" aria-label="绘制工具">' +
-    Object.entries(drawingLabels).map(([key, label]) =>
+    Object.entries(drawingLabels).filter(([key]) => key !== 'opponent').map(([key, label]) =>
       '<button type="button" data-draw-mode="' + key + '" aria-pressed="' + (drawingMode === key) + '">' + label + '</button>'
     ).join('') + '</div>' +
-    (drawingMode === 'position' ? '<p class="subtle">拖动球员调整站位，点击球员更换人员。</p>' :
+    (drawingMode === 'opponent' ? '<p class="subtle">拖动红色球员调整对手站位。</p>' :
+      drawingMode === 'position' ? '<p class="subtle">拖动球员调整站位，点击球员更换人员。</p>' :
       '<div class="field"><label for="drawing-slot">' + (drawingMode === 'pass' ? '出球队员' : '执行球员') + '</label><select id="drawing-slot">' + choices +
       '</select></div><p class="subtle" id="drawing-help">' + drawingInstruction() + '</p>' +
       '<div class="row"><button type="button" class="primary" data-action="finish-draft" disabled>完成标注</button>' +
@@ -51,7 +53,7 @@ function drawingInstruction() {
   if (drawingMode === 'zone') return '在球场拖出区域，或依次点击区域的两个角。';
   if (drawingMode === 'cover') return '选择补位球员，在球场拖向补位位置，或点击目标后完成标注。';
   if (drawingMode === 'pass') return '选择出球队员，再点击接球队员或拖向传球落点。';
-  return '选择球员，在球场拖动绘制路线。也可逐点点击，再点完成标注。';
+  return '选择球员，拖向下一点或点击落点。重复拖动可连续转向，最后点完成标注。';
 }
 
 function routeMarkup(route) {
@@ -66,17 +68,22 @@ function routeMarkup(route) {
       '" fill="' + color + '" fill-opacity=".28" stroke="' + color +
       '" stroke-width=".8" stroke-dasharray="1.5 1"/>';
   }
-  const end = points[points.length-1];
-  const previous = points.slice(0,-1).reverse().find(p => Math.hypot(end.x-p.x,end.y-p.y) > .1);
-  const angle = previous ? Math.atan2(end.y-previous.y,end.x-previous.x) : 0;
-  const wings = [-.55,.55].map(offset => ({
-    x: end.x-3*Math.cos(angle+offset), y: end.y-3*Math.sin(angle+offset)
-  }));
+  const arrows = [];
+  for (let i=1;i<points.length;i++) {
+    if (!route.segmented && i !== points.length-1) continue;
+    const end = points[i], previous = points[i-1];
+    if (Math.hypot(end.x-previous.x,end.y-previous.y) < .2) continue;
+    const angle = Math.atan2(end.y-previous.y,end.x-previous.x);
+    const wings = [-.55,.55].map(offset => ({
+      x: end.x-3*Math.cos(angle+offset), y: end.y-3*Math.sin(angle+offset)
+    }));
+    arrows.push('<polygon points="' + end.x + ',' + end.y + ' ' +
+      wings.map(p=>p.x+','+p.y).join(' ') + '" fill="' + color + '"/>');
+  }
   return '<polyline points="' + points.map(p => p.x + ',' + p.y).join(' ') +
     '" fill="none" stroke="' + color + '" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"' +
     (route.type === 'cover' || route.type === 'pass' ? ' stroke-dasharray="2 1.3"' : '') + '/>' +
-    '<polygon points="' + end.x + ',' + end.y + ' ' + wings.map(p=>p.x+','+p.y).join(' ') +
-    '" fill="' + color + '"/>';
+    arrows.join('');
 }
 
 function drawingOverlay() {
@@ -90,7 +97,10 @@ function drawingOverlay() {
 
 function drawingList() {
   const routes = data.board.routes || [];
-  return '<div class="row"><button class="ghost" data-action="play-routes" ' + (!routes.length ? 'disabled' : '') +
+  return '<div class="row">' +
+    (['move','cover'].includes(drawingMode) ? '<button class="primary" data-action="finish-draft" ' +
+      (!drawingDraft || drawingDraft.points.length<2 ? 'disabled' : '') + '>完成标注</button>' : '') +
+    '<button class="ghost" data-action="play-routes" ' + (!routes.length ? 'disabled' : '') +
     '>预览跑位</button></div><div class="list route-list">' + routes.map((route,index) => {
       const player = data.players.find(p => p.id === data.board.lineup[route.slot]);
       return '<div class="item row"><span style="flex:1">' + esc(drawingLabels[route.type] || '') +
@@ -106,11 +116,11 @@ function refreshDrawing() {
     (drawingDraft ? routeMarkup(drawingDraft) : '');
   document.querySelectorAll('#pitch .token').forEach((token,index) =>
     token.classList.toggle('drawing-selected', drawingMode !== 'position' && index === drawingSlot));
-  const finish = document.querySelector('[data-action="finish-draft"]');
+  const finish = document.querySelectorAll('[data-action="finish-draft"]');
   const cancel = document.querySelector('[data-action="cancel-draft"]');
-  if (finish) finish.disabled = !drawingDraft || drawingDraft.points.length < 2 ||
-    Math.hypot(drawingDraft.points[0].x-drawingDraft.points[drawingDraft.points.length-1].x,
-      drawingDraft.points[0].y-drawingDraft.points[drawingDraft.points.length-1].y) < 2;
+  const canFinish = drawingDraft && drawingDraft.points.length >= 2 &&
+    drawingDraft.points.slice(1).some((p,i)=>Math.hypot(p.x-drawingDraft.points[i].x,p.y-drawingDraft.points[i].y)>=2);
+  finish.forEach(button=>button.disabled=!canFinish);
   if (cancel) cancel.disabled = !drawingDraft;
   if ($('#drawing-help')) $('#drawing-help').textContent = drawingDraft ?
     '正在绘制。继续点击添加点，或点击完成标注。' : drawingInstruction();
@@ -118,8 +128,7 @@ function refreshDrawing() {
 
 function finishDrawing() {
   if (!drawingDraft || drawingDraft.points.length < 2) return;
-  const first = drawingDraft.points[0], last = drawingDraft.points[drawingDraft.points.length-1];
-  if (Math.hypot(first.x-last.x, first.y-last.y) < 2) return;
+  if (!drawingDraft.points.slice(1).some((p,i)=>Math.hypot(p.x-drawingDraft.points[i].x,p.y-drawingDraft.points[i].y)>=2)) return;
   data.board.routes = [...(data.board.routes || []), drawingDraft];
   drawingDraft = null;
   persist();
@@ -134,7 +143,7 @@ function cancelDrawing() {
 
 function bindDrawing() {
   const pitch = $('#pitch');
-  if (drawingMode === 'position') return;
+  if (drawingMode === 'position' || drawingMode === 'opponent') return;
   pitch.classList.add('drawing-active');
   refreshDrawing();
   let gesture = null;
@@ -171,8 +180,9 @@ function bindDrawing() {
         if ($('#drawing-slot')) $('#drawing-slot').value = String(nearby);
       }
       if (drawingMode === 'zone') drawingDraft = {type: 'zone', slot: drawingSlot, points: [p]};
-      else drawingDraft = {type: drawingMode, slot: drawingSlot, points: [plannedPosition(drawingSlot)]};
+      else drawingDraft = {type: drawingMode, slot: drawingSlot, segmented:true, points: [plannedPosition(drawingSlot)]};
     }
+    gesture.baseCount = drawingDraft.points.length;
     refreshDrawing();
   });
   pitch.addEventListener('pointermove', event => {
@@ -181,9 +191,8 @@ function bindDrawing() {
     if (Math.hypot(p.x-gesture.start.x,p.y-gesture.start.y) > 2) gesture.dragged = true;
     if (!gesture.dragged) return;
     if (drawingDraft.type === 'zone' || drawingDraft.type === 'pass') drawingDraft.points = [drawingDraft.points[0],p];
-    else {
-      const last = drawingDraft.points[drawingDraft.points.length-1];
-      if (Math.hypot(p.x-last.x,p.y-last.y) >= .6 && drawingDraft.points.length < 500) drawingDraft.points.push(p);
+    else if (drawingDraft.type === 'move' || drawingDraft.type === 'cover') {
+      drawingDraft.points = [...drawingDraft.points.slice(0,gesture.baseCount || 1),p];
     }
     refreshDrawing();
   });
@@ -213,9 +222,10 @@ function bindDrawing() {
       return;
     }
     const last = drawingDraft.points[drawingDraft.points.length-1];
-    if (Math.hypot(p.x-last.x,p.y-last.y) > .4) drawingDraft.points.push(p);
+    if (current.dragged) drawingDraft.points = [...drawingDraft.points.slice(0,current.baseCount || 1),p];
+    else if (Math.hypot(p.x-last.x,p.y-last.y) > .4) drawingDraft.points.push(p);
     refreshDrawing();
-    if (current.dragged) finishDrawing();
+    refreshDrawing();
   });
   pitch.addEventListener('pointercancel', () => { gesture = null; cancelDrawing(); });
 }
@@ -233,8 +243,18 @@ function playRoutes() {
   const tokens = Array.from(document.querySelectorAll('#pitch .token'));
   const initial = tokens.map((_, index) => ({...slotPosition(index)}));
   const ball = $('#tactic-ball');
-  const duration = route => route.type === 'pass' ? 900 : 2200;
-  const total = routes.reduce((sum,route) => sum+duration(route),0);
+  const stages = [];
+  for (const route of routes) {
+    const previous = stages[stages.length-1];
+    if (route.type !== 'pass' && previous && previous.type === 'run' &&
+        !previous.routes.some(item=>item.slot===route.slot)) {
+      previous.routes.push(route);
+    } else {
+      stages.push({type:route.type === 'pass' ? 'pass' : 'run',
+        duration:route.type === 'pass' ? 900 : 2200, routes:[route]});
+    }
+  }
+  const total = stages.reduce((sum,stage)=>sum+stage.duration,0);
   const firstPass = routes.find(route => route.type === 'pass');
   const place = (element,p) => {
     if (!element || !p) return;
@@ -256,10 +276,11 @@ function playRoutes() {
     const positions = initial.map(p=>({...p}));
     let owner = firstPass ? firstPass.slot : null;
     let ballPosition = null;
-    for (const route of routes) {
-      const span = duration(route);
+    for (const stage of stages) {
+      const span = stage.duration;
       const progress = Math.min(1,elapsed/span);
-      if (route.type === 'pass') {
+      if (stage.type === 'pass') {
+        const route = stage.routes[0];
         const from = positions[route.slot] || route.points[0];
         const to = Number.isInteger(route.targetSlot) && positions[route.targetSlot]
           ? positions[route.targetSlot] : route.points[route.points.length-1];
@@ -267,8 +288,10 @@ function playRoutes() {
         if (progress === 1) {
           owner = Number.isInteger(route.targetSlot) ? route.targetSlot : null;
         }
-      } else if (positions[route.slot] && route.points.length) {
-        positions[route.slot] = along(route.points,progress);
+      } else {
+        for (const route of stage.routes) {
+          if (positions[route.slot] && route.points.length) positions[route.slot] = along(route.points,progress);
+        }
         ballPosition = owner === null ? ballPosition : positions[owner];
       }
       if (elapsed < span) break;
