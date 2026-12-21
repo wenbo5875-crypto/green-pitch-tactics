@@ -1,18 +1,31 @@
 'use strict';
 
-let drawingMode = 'position';
-let drawingSlot = 0;
+let drawingMode = 'move';
+let drawingSlot = 9;
 let playbackFrame = null;
+let drawingDraft = null;
 
 const drawingLabels = {
   position: '调整站位',
-  move: '划线移动',
-  zone: '区域跑位',
-  cover: '补位'
+  move: '移动路线',
+  zone: '跑位区域',
+  cover: '补位路线',
+  pass: '出球路线'
 };
 
 function slotPosition(index) {
   return data.board.positions[index] || slots(data.board.formation)[index];
+}
+
+function plannedPosition(index) {
+  const routes = data.board.routes || [];
+  for (let i = routes.length-1; i >= 0; i--) {
+    const route = routes[i];
+    if (route.slot === index && (route.type === 'move' || route.type === 'cover') && route.points.length) {
+      return route.points[route.points.length-1];
+    }
+  }
+  return slotPosition(index);
 }
 
 function drawingControls() {
@@ -21,39 +34,58 @@ function drawingControls() {
     return '<option value="' + index + '" ' + (index === drawingSlot ? 'selected' : '') + '>' +
       esc((player ? player.name : '空位') + ' · ' + roles[slot.role]) + '</option>';
   }).join('');
-  return '<div class="field"><label for="drawing-mode">战术绘制</label><select id="drawing-mode">' +
+  return '<div class="drawing-tools"><div class="drawing-tabs" role="group" aria-label="绘制工具">' +
     Object.entries(drawingLabels).map(([key, label]) =>
-      '<option value="' + key + '" ' + (drawingMode === key ? 'selected' : '') + '>' + label + '</option>'
-    ).join('') + '</select></div>' +
-    (drawingMode === 'position' ? '' :
-      '<div class="field"><label for="drawing-slot">执行球员</label><select id="drawing-slot">' + choices +
-      '</select><p class="subtle">' + (drawingMode === 'zone' ? '在球场拖出矩形区域。' :
-        drawingMode === 'cover' ? '从球员附近拖向需要补位的位置。' : '从球员附近拖出移动路线。') + '</p></div>');
+      '<button type="button" data-draw-mode="' + key + '" aria-pressed="' + (drawingMode === key) + '">' + label + '</button>'
+    ).join('') + '</div>' +
+    (drawingMode === 'position' ? '<p class="subtle">拖动球员调整站位，点击球员更换人员。</p>' :
+      '<div class="field"><label for="drawing-slot">' + (drawingMode === 'pass' ? '出球队员' : '执行球员') + '</label><select id="drawing-slot">' + choices +
+      '</select></div><p class="subtle" id="drawing-help">' + drawingInstruction() + '</p>' +
+      '<div class="row"><button type="button" class="primary" data-action="finish-draft" disabled>完成标注</button>' +
+      '<button type="button" class="ghost" data-action="cancel-draft" disabled>取消绘制</button>' +
+      '<button type="button" class="ghost" data-action="undo-route" ' +
+      (!(data.board.routes || []).length ? 'disabled' : '') + '>撤销上一条</button></div>') + '</div>';
+}
+
+function drawingInstruction() {
+  if (drawingMode === 'zone') return '在球场拖出区域，或依次点击区域的两个角。';
+  if (drawingMode === 'cover') return '选择补位球员，在球场拖向补位位置，或点击目标后完成标注。';
+  if (drawingMode === 'pass') return '选择出球队员，再点击接球队员或拖向传球落点。';
+  return '选择球员，在球场拖动绘制路线。也可逐点点击，再点完成标注。';
 }
 
 function routeMarkup(route) {
-  const colors = {move: '#d5ff83', zone: '#89d8ff', cover: '#ffcf78'};
-  const color = colors[route.type];
-  if (!color || !Array.isArray(route.points) || !route.points.length) return '';
+  const color = {move: '#d5ff83', zone: '#89d8ff', cover: '#ffcf78', pass: '#ff9ecf'}[route.type];
+  if (!color || !Array.isArray(route.points)) return '';
   const points = route.points.filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
   if (!points.length) return '';
   if (route.type === 'zone') {
     const a = points[0], b = points[points.length - 1];
     return '<rect x="' + Math.min(a.x,b.x) + '" y="' + Math.min(a.y,b.y) +
       '" width="' + Math.abs(a.x-b.x) + '" height="' + Math.abs(a.y-b.y) +
-      '" fill="' + color + '" fill-opacity=".23" stroke="' + color +
-      '" stroke-width=".65" stroke-dasharray="1.5 1"/>';
+      '" fill="' + color + '" fill-opacity=".28" stroke="' + color +
+      '" stroke-width=".8" stroke-dasharray="1.5 1"/>';
   }
-  const end = points[points.length - 1];
+  const end = points[points.length-1];
+  const previous = points.slice(0,-1).reverse().find(p => Math.hypot(end.x-p.x,end.y-p.y) > .1);
+  const angle = previous ? Math.atan2(end.y-previous.y,end.x-previous.x) : 0;
+  const wings = [-.55,.55].map(offset => ({
+    x: end.x-3*Math.cos(angle+offset), y: end.y-3*Math.sin(angle+offset)
+  }));
   return '<polyline points="' + points.map(p => p.x + ',' + p.y).join(' ') +
-    '" fill="none" stroke="' + color + '" stroke-width=".85" stroke-linecap="round" stroke-linejoin="round"' +
-    (route.type === 'cover' ? ' stroke-dasharray="2 1.3"' : '') + '/>' +
-    '<circle cx="' + end.x + '" cy="' + end.y + '" r="1.3" fill="' + color + '"/>';
+    '" fill="none" stroke="' + color + '" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"' +
+    (route.type === 'cover' || route.type === 'pass' ? ' stroke-dasharray="2 1.3"' : '') + '/>' +
+    '<polygon points="' + end.x + ',' + end.y + ' ' + wings.map(p=>p.x+','+p.y).join(' ') +
+    '" fill="' + color + '"/>';
 }
 
 function drawingOverlay() {
+  const firstPass = (data.board.routes || []).find(route => route.type === 'pass' && route.points.length);
+  const ball = firstPass ? slotPosition(firstPass.slot) : null;
   return '<svg id="routes-layer" class="routes-layer" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">' +
-    (data.board.routes || []).map(routeMarkup).join('') + '</svg>';
+    (data.board.routes || []).map(routeMarkup).join('') + '</svg>' +
+    '<span id="tactic-ball" class="tactic-ball" ' +
+    (ball ? 'style="left:' + ball.x + '%;top:' + ball.y + '%"' : 'hidden') + ' aria-label="足球">⚽</span>';
 }
 
 function drawingList() {
@@ -67,55 +99,125 @@ function drawingList() {
     }).join('') + '</div>';
 }
 
+function refreshDrawing() {
+  const layer = $('#routes-layer');
+  if (!layer) return;
+  layer.innerHTML = (data.board.routes || []).map(routeMarkup).join('') +
+    (drawingDraft ? routeMarkup(drawingDraft) : '');
+  document.querySelectorAll('#pitch .token').forEach((token,index) =>
+    token.classList.toggle('drawing-selected', drawingMode !== 'position' && index === drawingSlot));
+  const finish = document.querySelector('[data-action="finish-draft"]');
+  const cancel = document.querySelector('[data-action="cancel-draft"]');
+  if (finish) finish.disabled = !drawingDraft || drawingDraft.points.length < 2 ||
+    Math.hypot(drawingDraft.points[0].x-drawingDraft.points[drawingDraft.points.length-1].x,
+      drawingDraft.points[0].y-drawingDraft.points[drawingDraft.points.length-1].y) < 2;
+  if (cancel) cancel.disabled = !drawingDraft;
+  if ($('#drawing-help')) $('#drawing-help').textContent = drawingDraft ?
+    '正在绘制。继续点击添加点，或点击完成标注。' : drawingInstruction();
+}
+
+function finishDrawing() {
+  if (!drawingDraft || drawingDraft.points.length < 2) return;
+  const first = drawingDraft.points[0], last = drawingDraft.points[drawingDraft.points.length-1];
+  if (Math.hypot(first.x-last.x, first.y-last.y) < 2) return;
+  data.board.routes = [...(data.board.routes || []), drawingDraft];
+  drawingDraft = null;
+  persist();
+  render();
+  toast('跑位标注已保存');
+}
+
+function cancelDrawing() {
+  drawingDraft = null;
+  refreshDrawing();
+}
+
 function bindDrawing() {
   const pitch = $('#pitch');
   if (drawingMode === 'position') return;
   pitch.classList.add('drawing-active');
-  let draft = null;
+  refreshDrawing();
+  let gesture = null;
   const point = event => {
     const rect = pitch.getBoundingClientRect();
-    return {x: clamp((event.clientX - rect.left) / rect.width * 100, 2, 98),
-      y: clamp((event.clientY - rect.top) / rect.height * 100, 2, 98)};
+    return {x: clamp((event.clientX-rect.left)/rect.width*100, 2, 98),
+      y: clamp((event.clientY-rect.top)/rect.height*100, 2, 98)};
   };
-  const redraw = () => {
-    $('#routes-layer').innerHTML = (data.board.routes || []).map(routeMarkup).join('') +
-      (draft ? routeMarkup(draft) : '');
+  const nearestSlot = (p, planned = false) => {
+    let found = -1, distance = 7;
+    slots(data.board.formation).forEach((_, index) => {
+      const pos = planned ? plannedPosition(index) : slotPosition(index);
+      const d = Math.hypot(p.x-pos.x, p.y-pos.y);
+      if (d < distance) { found = index; distance = d; }
+    });
+    return found;
   };
   pitch.addEventListener('pointerdown', event => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || gesture) return;
     event.preventDefault();
-    pitch.setPointerCapture(event.pointerId);
     const p = point(event);
-    const start = drawingMode === 'zone' ? p : slotPosition(drawingSlot);
-    draft = {type: drawingMode, slot: drawingSlot, points: [start, p]};
-    redraw();
+    gesture = {id: event.pointerId, start: p, dragged: false, hadDraft: !!drawingDraft};
+    try { pitch.setPointerCapture(event.pointerId); } catch (_) {}
+    if (drawingMode === 'pass') {
+      drawingDraft = {type:'pass', slot:drawingSlot, points:[plannedPosition(drawingSlot),p]};
+      refreshDrawing();
+      return;
+    }
+    if (!drawingDraft) {
+      const nearby = nearestSlot(p);
+      gesture.selecting = nearby >= 0 && drawingMode !== 'zone';
+      if (gesture.selecting) {
+        drawingSlot = nearby;
+        if ($('#drawing-slot')) $('#drawing-slot').value = String(nearby);
+      }
+      if (drawingMode === 'zone') drawingDraft = {type: 'zone', slot: drawingSlot, points: [p]};
+      else drawingDraft = {type: drawingMode, slot: drawingSlot, points: [plannedPosition(drawingSlot)]};
+    }
+    refreshDrawing();
   });
   pitch.addEventListener('pointermove', event => {
-    if (!draft) return;
+    if (!gesture || gesture.id !== event.pointerId || !drawingDraft) return;
     const p = point(event);
-    if (draft.type === 'move') {
-      const last = draft.points[draft.points.length - 1];
-      if (Math.hypot(p.x-last.x, p.y-last.y) >= 0.8 && draft.points.length < 500) draft.points.push(p);
-    } else {
-      draft.points[1] = p;
+    if (Math.hypot(p.x-gesture.start.x,p.y-gesture.start.y) > 2) gesture.dragged = true;
+    if (!gesture.dragged) return;
+    if (drawingDraft.type === 'zone' || drawingDraft.type === 'pass') drawingDraft.points = [drawingDraft.points[0],p];
+    else {
+      const last = drawingDraft.points[drawingDraft.points.length-1];
+      if (Math.hypot(p.x-last.x,p.y-last.y) >= .6 && drawingDraft.points.length < 500) drawingDraft.points.push(p);
     }
-    redraw();
+    refreshDrawing();
   });
-  const finish = event => {
-    if (!draft) return;
-    const first = draft.points[0], last = draft.points[draft.points.length-1];
-    if (event.type === 'pointerup' && Math.hypot(first.x-last.x, first.y-last.y) > 2) {
-      data.board.routes = [...(data.board.routes || []), draft];
-      persist();
-      draft = null;
-      render();
-    } else {
-      draft = null;
-      redraw();
+  pitch.addEventListener('pointerup', event => {
+    if (!gesture || gesture.id !== event.pointerId || !drawingDraft) return;
+    const current = gesture;
+    gesture = null;
+    const p = point(event);
+    if (drawingDraft.type === 'pass') {
+      const target = nearestSlot(p, true);
+      if (target === drawingSlot) { cancelDrawing(); return; }
+      drawingDraft.targetSlot = target >= 0 ? target : null;
+      drawingDraft.points = [plannedPosition(drawingSlot), target >= 0 ? plannedPosition(target) : p];
+      if (Math.hypot(drawingDraft.points[0].x-drawingDraft.points[1].x,
+        drawingDraft.points[0].y-drawingDraft.points[1].y) < 2) { cancelDrawing(); return; }
+      finishDrawing();
+      return;
     }
-  };
-  pitch.addEventListener('pointerup', finish);
-  pitch.addEventListener('pointercancel', finish);
+    if (!current.dragged && current.selecting && !current.hadDraft) {
+      cancelDrawing();
+      return;
+    }
+    if (drawingDraft.type === 'zone') {
+      if (drawingDraft.points.length === 1 && !current.hadDraft && !current.dragged) return;
+      drawingDraft.points = [drawingDraft.points[0],p];
+      finishDrawing();
+      return;
+    }
+    const last = drawingDraft.points[drawingDraft.points.length-1];
+    if (Math.hypot(p.x-last.x,p.y-last.y) > .4) drawingDraft.points.push(p);
+    refreshDrawing();
+    if (current.dragged) finishDrawing();
+  });
+  pitch.addEventListener('pointercancel', () => { gesture = null; cancelDrawing(); });
 }
 
 function stopPlayback() {
@@ -125,29 +227,63 @@ function stopPlayback() {
 
 function playRoutes() {
   stopPlayback();
-  const routes = (data.board.routes || []).filter(route => route.type !== 'zone');
-  if (!routes.length) { toast('请先绘制移动或补位路线'); return; }
+  const routes = (data.board.routes || []).filter(route => ['move','cover','pass'].includes(route.type));
+  if (!routes.length) { toast('请先绘制移动、补位或出球路线'); return; }
   const start = performance.now();
   const tokens = Array.from(document.querySelectorAll('#pitch .token'));
-  const initial = tokens.map((_, index) => slotPosition(index));
+  const initial = tokens.map((_, index) => ({...slotPosition(index)}));
+  const ball = $('#tactic-ball');
+  const duration = route => route.type === 'pass' ? 900 : 2200;
+  const total = routes.reduce((sum,route) => sum+duration(route),0);
+  const firstPass = routes.find(route => route.type === 'pass');
+  const place = (element,p) => {
+    if (!element || !p) return;
+    element.style.left = p.x + '%';
+    element.style.top = p.y + '%';
+  };
+  const interpolate = (a,b,t) => ({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
+  const along = (points,t) => {
+    const lengths = points.slice(1).map((p,i) => Math.hypot(p.x-points[i].x,p.y-points[i].y));
+    let remaining = lengths.reduce((a,b)=>a+b,0)*t;
+    for (let i=0;i<lengths.length;i++) {
+      if (remaining <= lengths[i] && lengths[i] > 0) return interpolate(points[i],points[i+1],remaining/lengths[i]);
+      remaining -= lengths[i];
+    }
+    return points[points.length-1];
+  };
   const frame = now => {
-    const progress = Math.min(1, (now-start)/4000);
-    routes.forEach(route => {
-      const token = tokens[route.slot];
-      if (!token || !route.points.length) return;
-      const position = progress * (route.points.length-1);
-      const index = Math.floor(position);
-      const a = route.points[index], b = route.points[Math.min(index+1, route.points.length-1)];
-      const fraction = position-index;
-      token.style.left = (a.x+(b.x-a.x)*fraction) + '%';
-      token.style.top = (a.y+(b.y-a.y)*fraction) + '%';
-    });
-    if (progress < 1 && document.querySelector('#pitch')) playbackFrame = requestAnimationFrame(frame);
+    let elapsed = Math.min(total, Math.max(0,now-start));
+    const positions = initial.map(p=>({...p}));
+    let owner = firstPass ? firstPass.slot : null;
+    let ballPosition = null;
+    for (const route of routes) {
+      const span = duration(route);
+      const progress = Math.min(1,elapsed/span);
+      if (route.type === 'pass') {
+        const from = positions[route.slot] || route.points[0];
+        const to = Number.isInteger(route.targetSlot) && positions[route.targetSlot]
+          ? positions[route.targetSlot] : route.points[route.points.length-1];
+        ballPosition = interpolate(from,to,progress);
+        if (progress === 1) {
+          owner = Number.isInteger(route.targetSlot) ? route.targetSlot : null;
+        }
+      } else if (positions[route.slot] && route.points.length) {
+        positions[route.slot] = along(route.points,progress);
+        ballPosition = owner === null ? ballPosition : positions[owner];
+      }
+      if (elapsed < span) break;
+      elapsed -= span;
+      ballPosition = owner === null ? ballPosition : positions[owner];
+    }
+    positions.forEach((p,i)=>place(tokens[i],p));
+    if (ball && firstPass) {
+      ball.hidden = false;
+      place(ball,ballPosition || positions[owner]);
+    }
+    if (now-start < total && document.querySelector('#pitch')) playbackFrame = requestAnimationFrame(frame);
     else {
-      tokens.forEach((token,index) => {
-        token.style.left = initial[index].x + '%';
-        token.style.top = initial[index].y + '%';
-      });
+      tokens.forEach((token,index) => place(token,initial[index]));
+      if (ball && firstPass) place(ball,initial[firstPass.slot]);
       playbackFrame = null;
     }
   };

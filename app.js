@@ -139,7 +139,7 @@ function boardPage(){
     '<button class="primary" data-action="save">保存战术</button>')+
     '<div class="layout"><section class="card"><div class="cardhead"><h2>球场站位</h2><span class="pill">进攻方向 ↑</span></div>'+
     '<div class="field"><label for="formation">阵型</label><select id="formation">'+Object.keys(formations).map(f=>'<option '+(f===b.formation?'selected':'')+'>'+f+'</option>').join('')+'</select></div>'+
-    drawingControls()+'<div class="pitch" id="pitch">'+pitchLines()+tokens+drawingOverlay()+'</div><p class="pitch-note">站位模式可拖动球员，轻点球员可更换人员。</p>'+drawingList()+
+    drawingControls()+'<div class="pitch" id="pitch">'+pitchLines()+tokens+drawingOverlay()+'</div><p class="pitch-note">移动与补位路线可拖动绘制，也可点击球场添加目标点。</p>'+drawingList()+
     '<div class="row"><button class="ghost" data-action="auto-lineup">自动排兵</button><button class="ghost" data-action="reset-positions">重置站位</button></div></section>'+
     '<div class="stack"><section class="card"><div class="cardhead"><h2>战术指令</h2><span class="pill">可调整</span></div>'+
     '<div class="field"><label for="style">战术风格</label><select id="style">'+Object.entries(styles).map(([k,v])=>'<option value="'+k+'" '+(b.style===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
@@ -236,7 +236,7 @@ function render(){
   nav();$('#main').innerHTML=({board:boardPage,players:playerPage,analysis:analysisPage,training:trainingPage,saved:savedPage}[page])();
   if(page==='board'){bindPitch();bindDrawing();}
 }
-function go(p){if(!Object.hasOwn(pages,p))return;page=p;render();window.scrollTo(0,0);}
+function go(p){if(!Object.hasOwn(pages,p))return;drawingDraft=null;page=p;render();window.scrollTo(0,0);}
 function bindPitch(){
   const pitch=$('#pitch');
   if(drawingMode!=='position')return;
@@ -298,6 +298,9 @@ function exportData(){
 document.addEventListener('click',e=>{
   const el=e.target.closest('button');if(!el)return;
   const d=el.dataset;
+  if(d.drawMode && Object.hasOwn(drawingLabels,d.drawMode)){
+    drawingMode=d.drawMode;drawingDraft=null;render();return;
+  }
   if(d.removeRoute!==undefined){data.board.routes.splice(Number(d.removeRoute),1);persist();render();return;}
   if(d.page){go(d.page);return;}
   if(d.edit){playerModal(d.edit);return;}
@@ -313,7 +316,7 @@ document.addEventListener('click',e=>{
   if(d.apply){resetLineup(d.apply);persist();go('board');toast('已应用推荐阵型和首发');return;}
   if(d.load){
     const s=data.saved.find(x=>x.id===d.load);if(!s)return;
-    data.board=copy(s.board);editingArchiveId=s.id;drawingMode='position';
+    data.board=copy(s.board);editingArchiveId=s.id;drawingMode='move';drawingDraft=null;
     data.board.lineup=data.board.lineup.map(id=>data.players.some(p=>p.id===id)?id:null);
     persist();go('board');toast('已载入战术');return;
   }
@@ -324,8 +327,11 @@ document.addEventListener('click',e=>{
     resetLineup(d.combo);persist();go('board');toast('已应用推荐战术和首发');return;
   }
   switch(d.action){
+    case 'finish-draft':finishDrawing();break;
+    case 'cancel-draft':cancelDrawing();break;
+    case 'undo-route':data.board.routes?.pop();drawingDraft=null;persist();render();break;
     case 'close':closeModal();break;
-    case 'save':saveModal();break;
+    case 'save':if(drawingDraft){toast('请先完成或取消当前标注');break;}saveModal();break;
     case 'play-routes':playRoutes();break;
     case 'add-player':if(data.players.length>=80)toast('最多保存 80 名球员');else playerModal();break;
     case 'log-training':trainingModal();break;
@@ -344,8 +350,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',async e=>{
   const el=e.target;
-  if(el.id==='drawing-mode'){drawingMode=el.value;render();}
-  if(el.id==='drawing-slot'){drawingSlot=Number(el.value);}
+  if(el.id==='drawing-slot'){drawingSlot=Number(el.value);cancelDrawing();}
   if(el.id==='formation'){resetLineup(el.value);persist();render();}
   if(el.id==='style'||el.id==='analysis-style')setStyle(el.value);
   if(el.id==='import-file'){
