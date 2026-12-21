@@ -3,7 +3,8 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp = (n,a,b) => Math.max(a,Math.min(b,n));
 const uid = () => Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9);
-const stats = {pace:'速度',stamina:'体能',passing:'传球',shooting:'射门',defense:'防守',control:'控球',keeper:'门将'};
+const stats = {pace:'速度',stamina:'体能',passing:'传球',shooting:'射门',defense:'防守',control:'控球',keeper:'门将',
+  nutmeg:'穿裆',cutInside:'内切',dribbling:'盘带',longPass:'长传',interception:'拦截',tackling:'抢断'};
 const roles = {GK:'门将',LB:'左后卫',CB:'中后卫',RB:'右后卫',LWB:'左翼卫',RWB:'右翼卫',DM:'后腰',CM:'中场',AM:'前腰',LM:'左中场',RM:'右中场',LW:'左边锋',RW:'右边锋',ST:'前锋'};
 const formations = {
   '4-3-3':[['GK'],['LB','CB','CB','RB'],['CM','DM','CM'],['LW','ST','RW']],
@@ -20,6 +21,14 @@ const weights = {
   AM:[2,2,5,3,1,5,0],LM:[4,3,4,2,2,3,0],RM:[4,3,4,2,2,3,0],
   LW:[5,2,3,4,0,5,0],RW:[5,2,3,4,0,5,0],ST:[3,2,1,8,0,4,0]
 };
+// Additional weights follow the order of the six new attributes in stats.
+const extraWeights = {
+  GK:[0,0,0,3,0,0], CB:[0,0,0,4,5,5], LB:[0,1,2,3,3,4], RB:[0,1,2,3,3,4],
+  LWB:[1,3,4,3,2,3], RWB:[1,3,4,3,2,3], DM:[0,0,1,4,5,5],
+  CM:[1,1,3,5,3,3], AM:[3,4,5,4,1,1], LM:[2,4,4,3,2,2], RM:[2,4,4,3,2,2],
+  LW:[4,6,6,2,0,0], RW:[4,6,6,2,0,0], ST:[3,4,4,1,0,0]
+};
+Object.keys(weights).forEach(role => weights[role].push(...extraWeights[role]));
 const family = r => r==='GK'?'g': ['LB','CB','RB','LWB','RWB'].includes(r)?'d':['DM','CM','AM','LM','RM'].includes(r)?'m':'a';
 function sample(){
   const rows=[
@@ -31,7 +40,7 @@ function sample(){
     ['陆川','RW',[85,73,69,76,35,81,10]],['何明','CB',[66,72,62,36,76,58,10]],
     ['江雨','AM',[71,68,82,71,42,82,10]],['宋一','ST',[80,72,57,79,30,70,10]]
   ];
-  return {version:1,players:rows.map(([name,role,vals],i)=>({id:'s'+i,name,role,number:i+1,stats:Object.fromEntries(Object.keys(stats).map((k,j)=>[k,vals[j]]))})),
+  return {version:1,players:rows.map(([name,role,vals],i)=>({id:'s'+i,name,role,number:i+1,stats:Object.fromEntries(Object.keys(stats).map((k,j)=>[k,vals[j] ?? (role==='GK'?25:55)]))})),
     board:{formation:'4-3-3',style:'balanced',width:60,press:60,tempo:55,line:55,positions:{},lineup:[]},saved:[]};
 }
 const styles={balanced:'均衡',possession:'控球组织',counter:'快速反击',pressing:'高位压迫',compact:'紧凑防守'};
@@ -53,8 +62,18 @@ function validData(d){
     Array.isArray(d.saved) && d.saved.every(s=>s && typeof s.id==='string' && typeof s.name==='string' && validBoard(s.board));
 }
 let data;
-try { const raw=JSON.parse(localStorage.getItem(storageKey)); data=validData(raw)?raw:sample(); } catch { data=sample(); }
-let page='board', selectedPlayer=null, installPrompt=null, toastTimer;
+function migrate(raw) {
+  if (!raw || raw.version !== 1 || !Array.isArray(raw.players)) return raw;
+  for (const player of raw.players) {
+    if (!player.stats) continue;
+    for (const key of Object.keys(stats)) {
+      if (player.stats[key] === undefined) player.stats[key] = 50;
+    }
+  }
+  return raw;
+}
+try { const raw=migrate(JSON.parse(localStorage.getItem(storageKey))); data=validData(raw)?raw:sample(); } catch { data=sample(); }
+let page='board', editingArchiveId=null, installPrompt=null, toastTimer;
 function toast(s){const t=$('#toast');t.textContent=s;t.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.style.display='none',2600);}
 function persist(){try{localStorage.setItem(storageKey,JSON.stringify(data));return true;}catch{toast('设备存储失败，请导出备份');return false;}}
 function slots(formation){
@@ -86,7 +105,7 @@ function assign(formation){
   const lineup=Array(n).fill(null);for(let j=1;j<=m;j++)if(p[j])lineup[p[j]-1]=ps[j-1];
   return {lineup:lineup.map(p=>p?p.id:null),score:Math.round(lineup.reduce((s,p,i)=>s+(p?fit(p,ss[i].role):0),0)/n),filled:lineup.filter(Boolean).length};
 }
-function resetLineup(f){data.board.formation=f;data.board.positions={};data.board.lineup=assign(f).lineup;}
+function resetLineup(f){data.board.formation=f;data.board.positions={};data.board.routes=[];data.board.lineup=assign(f).lineup;}
 if(data.board.lineup.length!==11)resetLineup(data.board.formation);
 const iconPaths={
   board:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 12h18"/><circle cx="12" cy="12" r="3"/>',
@@ -120,7 +139,7 @@ function boardPage(){
     '<button class="primary" data-action="save">保存战术</button>')+
     '<div class="layout"><section class="card"><div class="cardhead"><h2>球场站位</h2><span class="pill">进攻方向 ↑</span></div>'+
     '<div class="field"><label for="formation">阵型</label><select id="formation">'+Object.keys(formations).map(f=>'<option '+(f===b.formation?'selected':'')+'>'+f+'</option>').join('')+'</select></div>'+
-    '<div class="pitch" id="pitch">'+pitchLines()+tokens+'</div><p class="pitch-note">拖动球员调整位置，轻点球员可更换人员。</p>'+
+    drawingControls()+'<div class="pitch" id="pitch">'+pitchLines()+tokens+drawingOverlay()+'</div><p class="pitch-note">站位模式可拖动球员，轻点球员可更换人员。</p>'+drawingList()+
     '<div class="row"><button class="ghost" data-action="auto-lineup">自动排兵</button><button class="ghost" data-action="reset-positions">重置站位</button></div></section>'+
     '<div class="stack"><section class="card"><div class="cardhead"><h2>战术指令</h2><span class="pill">可调整</span></div>'+
     '<div class="field"><label for="style">战术风格</label><select id="style">'+Object.entries(styles).map(([k,v])=>'<option value="'+k+'" '+(b.style===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div>'+
@@ -197,7 +216,8 @@ function trainingPage(){
     '<p class="subtle" style="margin-top:8px">'+priorities.map(({k})=>drills[k]).join('；')+'。</p></div>').join('')+'</div></section>'+
     '<section class="card"><h2>训练记录</h2><div class="list">'+(logs.length?logs.slice().reverse().map(l=>'<div class="item"><strong>'+esc(l.name)+' · '+esc(stats[l.skill]||'训练')+'</strong><p class="subtle">'+esc(l.date)+' · '+esc(l.minutes)+' 分钟</p><p>'+esc(l.note||'')+'</p></div>').join(''):'<p class="muted">记录训练后，可在这里查看训练历史。</p>')+'</div></section></div>';
 }
-const drills={pace:'短距离加速与变向跑',stamina:'分组间歇跑与恢复练习',passing:'小范围传接球和一脚出球',shooting:'不同角度的射门练习',defense:'一对一防守与站位练习',control:'接球转身与带球练习',keeper:'门将接扑球与脚下配合'};
+const drills={pace:'短距离加速与变向跑',stamina:'分组间歇跑与恢复练习',passing:'小范围传接球和一脚出球',shooting:'不同角度的射门练习',defense:'一对一防守与站位练习',control:'接球转身与带球练习',keeper:'门将接扑球与脚下配合',
+  nutmeg:'面对标志门练习穿裆传球',cutInside:'边路接球内切后射门',dribbling:'绕杆变向与护球练习',longPass:'定点长传与转移练习',interception:'判断传球线路并提前移动',tackling:'一对一控制距离与抢断练习'};
 function trainingModal(){
   if(!data.players.length){toast('请先添加球员');return;}
   modal('<form id="training-form"><h2>记录训练</h2><div class="field"><label>球员</label><select name="player">'+data.players.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>').join('')+'</select></div>'+
@@ -208,16 +228,18 @@ function trainingModal(){
 }
 function savedPage(){
   return heading('TACTICS LIBRARY','战术库','保存和载入战术方案，并备份全部数据。','<button class="primary" data-action="save">保存当前战术</button>')+
-    '<div class="layout"><section class="card"><h2>已保存方案</h2><div class="list">'+(data.saved.length?data.saved.map(s=>'<div class="item"><div class="cardhead"><h3>'+esc(s.name)+'</h3><span class="pill">'+s.board.formation+'</span></div><p class="muted">'+styles[s.board.style]+' · '+esc(s.date||'')+'</p><div class="row"><button class="primary" data-load="'+esc(s.id)+'">载入</button><button class="ghost" data-remove="'+esc(s.id)+'">删除</button></div></div>').join(''):'<p class="muted">还没有保存的战术。点击保存当前战术创建方案。</p>')+'</div></section>'+
+    '<div class="layout"><section class="card"><h2>已保存方案</h2><div class="list">'+(data.saved.length?data.saved.slice().reverse().map(s=>'<div class="item"><div class="cardhead"><h3>'+esc(s.name)+'</h3><span class="pill">'+s.board.formation+' · V'+(s.revision||1)+'</span></div><p class="muted">'+styles[s.board.style]+' · '+esc(s.date||'')+' · '+(s.board.routes||[]).length+' 条跑位</p><div class="row"><button class="primary" data-load="'+esc(s.id)+'">载入并改进</button><button class="ghost" data-remove="'+esc(s.id)+'">删除</button></div></div>').join(''):'<p class="muted">还没有保存的战术。点击保存当前战术创建方案。</p>')+'</div></section>'+
     '<section class="card"><h2>数据备份</h2><p class="muted">数据保存在当前浏览器。导出后可在另一台设备导入。</p><div class="row"><button class="primary" data-action="export">导出备份</button><label class="file-label">导入备份<input id="import-file" type="file" accept=".json,application/json"></label></div></section></div>';
 }
 function render(){
+  stopPlayback();
   nav();$('#main').innerHTML=({board:boardPage,players:playerPage,analysis:analysisPage,training:trainingPage,saved:savedPage}[page])();
-  if(page==='board')bindPitch();
+  if(page==='board'){bindPitch();bindDrawing();}
 }
 function go(p){if(!Object.hasOwn(pages,p))return;page=p;render();window.scrollTo(0,0);}
 function bindPitch(){
   const pitch=$('#pitch');
+  if(drawingMode!=='position')return;
   pitch.querySelectorAll('.token').forEach(el=>{
     let start=null, moved=false;
     el.addEventListener('pointerdown',e=>{
@@ -258,13 +280,17 @@ function setStyle(k){
 }
 function copy(v){return JSON.parse(JSON.stringify(v));}
 function saveModal(){
-  modal('<form id="save-form"><h2>保存战术方案</h2><p class="muted">'+data.board.formation+' · '+styles[data.board.style]+'</p><div class="field"><label>方案名称</label><input name="name" required maxlength="60" value="'+esc(data.board.formation+' '+styles[data.board.style])+'"></div>'+modalActions('保存方案')+'</form>');
+  const parent=data.saved.find(s=>s.id===editingArchiveId);
+  modal('<form id="save-form"><h2>保存战术方案</h2><p class="muted">'+data.board.formation+' · '+styles[data.board.style]+'</p><div class="field"><label>方案名称</label><input name="name" required maxlength="60" value="'+esc(parent?parent.name:data.board.formation+' '+styles[data.board.style])+'"></div>'+
+    (parent?'<div class="field"><label><input type="checkbox" name="revision" checked style="width:auto"> 从载入方案创建新版本</label></div>':'')+
+    modalActions('保存方案')+'</form>');
 }
 function confirmAction(title,detail,fn){
   modal('<h2>'+esc(title)+'</h2><p>'+esc(detail)+'</p><div class="row"><button id="confirm-yes" class="danger">确认</button><button class="ghost" data-action="close">取消</button></div>');
   $('#confirm-yes').onclick=()=>{closeModal();fn();};
 }
 function exportData(){
+  if(window.AndroidBackup){window.AndroidBackup.save(JSON.stringify(data));return;}
   const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
   const url=URL.createObjectURL(blob),a=document.createElement('a');
   a.href=url;a.download='football-tactics-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -272,6 +298,7 @@ function exportData(){
 document.addEventListener('click',e=>{
   const el=e.target.closest('button');if(!el)return;
   const d=el.dataset;
+  if(d.removeRoute!==undefined){data.board.routes.splice(Number(d.removeRoute),1);persist();render();return;}
   if(d.page){go(d.page);return;}
   if(d.edit){playerModal(d.edit);return;}
   if(d.delete){
@@ -286,7 +313,7 @@ document.addEventListener('click',e=>{
   if(d.apply){resetLineup(d.apply);persist();go('board');toast('已应用推荐阵型和首发');return;}
   if(d.load){
     const s=data.saved.find(x=>x.id===d.load);if(!s)return;
-    data.board=copy(s.board);
+    data.board=copy(s.board);editingArchiveId=s.id;drawingMode='position';
     data.board.lineup=data.board.lineup.map(id=>data.players.some(p=>p.id===id)?id:null);
     persist();go('board');toast('已载入战术');return;
   }
@@ -299,6 +326,7 @@ document.addEventListener('click',e=>{
   switch(d.action){
     case 'close':closeModal();break;
     case 'save':saveModal();break;
+    case 'play-routes':playRoutes();break;
     case 'add-player':if(data.players.length>=80)toast('最多保存 80 名球员');else playerModal();break;
     case 'log-training':trainingModal();break;
     case 'auto-lineup':data.board.lineup=assign(data.board.formation).lineup;persist();render();toast('已自动安排首发');break;
@@ -316,13 +344,15 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',async e=>{
   const el=e.target;
+  if(el.id==='drawing-mode'){drawingMode=el.value;render();}
+  if(el.id==='drawing-slot'){drawingSlot=Number(el.value);}
   if(el.id==='formation'){resetLineup(el.value);persist();render();}
   if(el.id==='style'||el.id==='analysis-style')setStyle(el.value);
   if(el.id==='import-file'){
     const file=el.files[0];if(!file)return;
     try{
       if(file.size>5000000)throw Error('size');
-      const incoming=JSON.parse(await file.text());
+      const incoming=migrate(JSON.parse(await file.text()));
       if(!validData(incoming))throw Error('format');
       confirmAction('导入备份','导入会替换当前球员、战术和训练记录。',()=>{
         data=incoming;persist();render();toast('备份已导入');
@@ -343,7 +373,11 @@ document.addEventListener('submit',e=>{
   }
   if(form.id==='save-form'){
     const name=String(f.get('name')).trim();if(!name){toast('请输入方案名称');return;}
-    data.saved.push({id:uid(),name,date:new Date().toLocaleDateString('zh-CN'),board:copy(data.board)});
+    const parent=f.get('revision')?data.saved.find(s=>s.id===editingArchiveId):null;
+    const id=uid();
+    data.saved.push({id,name,parentId:parent?parent.id:null,revision:parent?(parent.revision||1)+1:1,
+      date:new Date().toLocaleString('zh-CN'),board:copy(data.board)});
+    editingArchiveId=id;
     toast('战术方案已保存');
   }
   if(form.id==='slot-form'){
@@ -365,5 +399,6 @@ document.addEventListener('submit',e=>{
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('#install').hidden=false;});
 $('#install').onclick=async()=>{if(!installPrompt)return;await installPrompt.prompt();installPrompt=null;$('#install').hidden=true;};
 window.addEventListener('appinstalled',()=>{$('#install').hidden=true;installPrompt=null;});
+if(window.AndroidBackup)$('#apk-download').hidden=true;
 if('serviceWorker' in navigator && location.protocol!=='file:')window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 render();
